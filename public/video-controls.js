@@ -1,23 +1,60 @@
 (function () {
   const API = "https://player.vimeo.com/api/player.js";
+  let vimeoLoading = false;
+  const vimeoQueue = [];
+
+  function flushVimeoQueue() {
+    vimeoLoading = false;
+    while (vimeoQueue.length > 0) {
+      const cb = vimeoQueue.shift();
+      if (typeof cb === "function") cb();
+    }
+  }
 
   function loadVimeo(done) {
-    if (window.Vimeo) return done();
+    if (window.Vimeo && window.Vimeo.Player) return done();
+
+    vimeoQueue.push(done);
+    if (vimeoLoading) return;
+    vimeoLoading = true;
+
+    const existing = document.querySelector(`script[src="${API}"]`);
+    if (existing) {
+      existing.addEventListener("load", flushVimeoQueue, { once: true });
+      existing.addEventListener("error", () => {
+        vimeoLoading = false;
+        vimeoQueue.length = 0;
+      }, { once: true });
+      return;
+    }
 
     const script = document.createElement("script");
     script.src = API;
-    script.onload = done;
+    script.async = true;
+    script.onload = flushVimeoQueue;
+    script.onerror = () => {
+      vimeoLoading = false;
+      vimeoQueue.length = 0;
+    };
     document.head.appendChild(script);
   }
 
   function formatTime(seconds) {
-    seconds = Math.floor(seconds || 0);
-    const m = Math.floor(seconds / 60);
-    const s = String(seconds % 60).padStart(2, "0");
+    const safe = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+    const m = Math.floor(safe / 60);
+    const s = String(safe % 60).padStart(2, "0");
     return `${String(m).padStart(2, "0")}:${s}`;
   }
 
+  function safeRun(promise) {
+    if (promise && typeof promise.catch === "function") {
+      promise.catch(() => {});
+    }
+  }
+
   function setupPlayers() {
+    if (!window.Vimeo || !window.Vimeo.Player) return;
+
     document.querySelectorAll('iframe[src*="player.vimeo.com"]').forEach((iframe) => {
       if (iframe.dataset.epReady) return;
       iframe.dataset.epReady = "1";
@@ -29,8 +66,9 @@
       wrapper.appendChild(iframe);
 
       const center = document.createElement("button");
+      center.type = "button";
       center.className = "ep-center-play";
-      center.innerHTML = "▶";
+      center.textContent = "▶";
       center.setAttribute("aria-label", "Play video");
       wrapper.appendChild(center);
 
@@ -42,16 +80,16 @@
       controls.className = "ep-controls";
 
       controls.innerHTML = `
-        <button class="ep-btn ep-play">▶</button>
-        <button class="ep-btn ep-back">↶ 10</button>
-        <button class="ep-btn ep-forward">10 ↷</button>
+        <button type="button" class="ep-btn ep-play" aria-label="Play or pause">▶</button>
+        <button type="button" class="ep-btn ep-back" aria-label="Rewind 10 seconds">↶ 10</button>
+        <button type="button" class="ep-btn ep-forward" aria-label="Forward 10 seconds">10 ↷</button>
         <div class="ep-progress">
           <div class="ep-progress-fill"></div>
         </div>
         <span class="ep-time">00:00 / 00:00</span>
-        <button class="ep-btn ep-mute">🔊</button>
-        <input class="ep-volume" type="range" min="0" max="1" step="0.05" value="1">
-        <select class="ep-speed">
+        <button type="button" class="ep-btn ep-mute" aria-label="Mute or unmute">🔊</button>
+        <input class="ep-volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+        <select class="ep-speed" aria-label="Playback speed">
           <option value="0.5">0.5×</option>
           <option value="0.75">0.75×</option>
           <option value="1" selected>1×</option>
@@ -59,7 +97,7 @@
           <option value="1.5">1.5×</option>
           <option value="2">2×</option>
         </select>
-        <button class="ep-btn ep-full">⛶</button>
+        <button type="button" class="ep-btn ep-full" aria-label="Fullscreen">⛶</button>
       `;
 
       wrapper.appendChild(controls);
@@ -81,14 +119,16 @@
 
       function showCenterTemporarily() {
         clearTimeout(hideTimer);
-
         center.classList.remove("hidden");
 
         hideTimer = setTimeout(async () => {
-          const paused = await player.getPaused();
-
-          if (!paused) {
-            center.classList.add("hidden");
+          try {
+            const paused = await player.getPaused();
+            if (!paused) {
+              center.classList.add("hidden");
+            }
+          } catch {
+            // Player may have been removed or replaced during live sync
           }
         }, 1000);
       }
@@ -103,97 +143,119 @@
         center.classList.add("hidden");
       }
 
-      center.addEventListener("click", async (e) => {
-        e.stopPropagation();
-
-        const paused = await player.getPaused();
-
-        if (paused) {
-          await player.play();
-        } else {
-          await player.pause();
+      async function togglePlayback() {
+        try {
+          const paused = await player.getPaused();
+          if (paused) {
+            await player.play();
+          } else {
+            await player.pause();
+          }
+        } catch {
+          // Ignore browser autoplay or detached-player rejections
         }
+      }
+
+      center.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void togglePlayback();
       });
 
       tapArea.addEventListener("click", () => {
-        player.getPaused().then((paused) => {
-          if (!paused) showCenterTemporarily();
-        });
+        player
+          .getPaused()
+          .then((paused) => {
+            if (!paused) showCenterTemporarily();
+          })
+          .catch(() => {});
       });
 
-      playBtn.addEventListener("click", async () => {
-        const paused = await player.getPaused();
-
-        if (paused) {
-          await player.play();
-        } else {
-          await player.pause();
-        }
+      playBtn.addEventListener("click", () => {
+        void togglePlayback();
       });
 
       backBtn.addEventListener("click", async () => {
-        const current = await player.getCurrentTime();
-        await player.setCurrentTime(Math.max(0, current - 10));
+        try {
+          const current = await player.getCurrentTime();
+          await player.setCurrentTime(Math.max(0, current - 10));
+        } catch {}
       });
 
       forwardBtn.addEventListener("click", async () => {
-        const current = await player.getCurrentTime();
-        const duration = await player.getDuration();
-        await player.setCurrentTime(Math.min(duration, current + 10));
+        try {
+          const current = await player.getCurrentTime();
+          const duration = await player.getDuration();
+          if (Number.isFinite(duration) && duration > 0) {
+            await player.setCurrentTime(Math.min(duration, current + 10));
+          }
+        } catch {}
       });
 
       muteBtn.addEventListener("click", async () => {
-        const muted = await player.getMuted();
-        await player.setMuted(!muted);
+        try {
+          const muted = await player.getMuted();
+          await player.setMuted(!muted);
+        } catch {}
       });
 
       volume.addEventListener("input", async () => {
-        await player.setVolume(Number(volume.value));
-        await player.setMuted(false);
+        try {
+          await player.setVolume(Number(volume.value));
+          await player.setMuted(false);
+        } catch {}
       });
 
       speed.addEventListener("change", async () => {
-        await player.setPlaybackRate(Number(speed.value));
+        try {
+          await player.setPlaybackRate(Number(speed.value));
+        } catch {}
       });
 
       progress.addEventListener("click", async (e) => {
-        const rect = progress.getBoundingClientRect();
-        const percent = Math.max(
-          0,
-          Math.min(1, (e.clientX - rect.left) / rect.width)
-        );
-
-        const duration = await player.getDuration();
-        await player.setCurrentTime(duration * percent);
+        try {
+          const rect = progress.getBoundingClientRect();
+          if (!rect.width) return;
+          const percent = Math.max(
+            0,
+            Math.min(1, (e.clientX - rect.left) / rect.width)
+          );
+          const duration = await player.getDuration();
+          if (Number.isFinite(duration) && duration > 0) {
+            await player.setCurrentTime(duration * percent);
+          }
+        } catch {}
       });
 
       fullBtn.addEventListener("click", () => {
-        player.requestFullscreen();
+        safeRun(player.requestFullscreen());
       });
 
       player.on("play", () => {
         playBtn.textContent = "⏸";
-        center.innerHTML = "";
+        center.textContent = "";
+        center.setAttribute("aria-label", "Pause video");
         center.classList.add("is-playing");
         hideCenter();
       });
 
       player.on("pause", () => {
         playBtn.textContent = "▶";
-        center.innerHTML = "";
+        center.textContent = "▶";
+        center.setAttribute("aria-label", "Play video");
         center.classList.remove("is-playing");
         showCenterPermanent();
       });
 
       player.on("ended", () => {
         playBtn.textContent = "▶";
-        center.innerHTML = "";
+        center.textContent = "▶";
+        center.setAttribute("aria-label", "Replay video");
         center.classList.remove("is-playing");
         showCenterPermanent();
       });
 
       player.on("timeupdate", (data) => {
-        if (!data.duration) return;
+        if (!data || !Number.isFinite(data.duration) || data.duration <= 0) return;
 
         fill.style.width = `${(data.seconds / data.duration) * 100}%`;
         time.textContent =
@@ -201,6 +263,7 @@
       });
 
       player.on("volumechange", (data) => {
+        if (!data) return;
         volume.value = data.volume;
 
         if (data.muted || data.volume === 0) {
@@ -218,7 +281,7 @@
 
   loadVimeo(() => {
     if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", setupPlayers);
+      document.addEventListener("DOMContentLoaded", setupPlayers, { once: true });
     } else {
       setupPlayers();
     }

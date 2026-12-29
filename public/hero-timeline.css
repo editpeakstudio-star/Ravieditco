@@ -2,6 +2,7 @@
 
 .hero-visual{
   position:relative !important;
+  display:block !important;
   width:min(900px,100%) !important;
   height:600px !important;
   margin:15px auto 0 !important;
@@ -364,5 +365,19 @@
   .timeline-clip{
     height:43px !important;
     aspect-ratio:16 / 9 !important;
+  }
+}
+
+@media(max-width:800px){
+  .hero-visual{
+    transform:scale(.88);
+    transform-origin:top center;
+  }
+}
+
+@media(max-width:600px){
+  .hero-visual{
+    transform:scale(.72);
+    transform-origin:top center;
   }
 }

@@ -1,4 +1,4 @@
-import { subscribePublicVideos } from './lib/firestorePortfolio';
+import { fetchPublicVideosRest } from './lib/publicVideosRest';
 import { PortfolioVideo } from './types/video';
 import { extractVimeoId, extractYouTubeId, isSafeHttpUrl } from './lib/videoUtils';
 
@@ -19,6 +19,7 @@ function buildMediaElement(video: PortfolioVideo): HTMLElement {
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = '0';
+    iframe.loading = 'lazy';
     iframe.setAttribute('allow', 'autoplay; fullscreen; picture-in-picture');
     iframe.setAttribute('allowfullscreen', '');
     iframe.setAttribute('title', video.title || 'Portfolio video');
@@ -32,6 +33,7 @@ function buildMediaElement(video: PortfolioVideo): HTMLElement {
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = '0';
+    iframe.loading = 'lazy';
     iframe.setAttribute(
       'allow',
       'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share'
@@ -73,6 +75,7 @@ function buildMediaElement(video: PortfolioVideo): HTMLElement {
     const img = document.createElement('img');
     img.src = safeThumb;
     img.alt = video.title || 'Portfolio thumbnail';
+    img.loading = 'lazy';
     img.referrerPolicy = 'no-referrer';
     img.style.position = 'absolute';
     img.style.inset = '0';
@@ -180,28 +183,45 @@ function renderVideos(videos: PortfolioVideo[]): void {
 
 let hasCloudData = false;
 let lastSignature = '';
+let inFlight = false;
+
+async function syncFromFirestore(): Promise<void> {
+  if (inFlight) return;
+  inFlight = true;
+  try {
+    const videos = await fetchPublicVideosRest();
+
+    // Before the admin seeds/publishes any document, preserve the static fallback HTML.
+    if (videos.length === 0 && !hasCloudData) {
+      return;
+    }
+
+    hasCloudData = true;
+    const signature = JSON.stringify(
+      videos.map((v) => [v.id, v.title, v.videoUrl, v.thumbnailUrl, v.category, v.description, v.order])
+    );
+    if (signature === lastSignature) return;
+    lastSignature = signature;
+
+    renderVideos(videos);
+  } catch (error) {
+    console.warn(
+      'Public portfolio Firestore sync error (keeping current view):',
+      error instanceof Error ? error.message : String(error)
+    );
+  } finally {
+    inFlight = false;
+  }
+}
 
 function startLiveSync(): void {
-  subscribePublicVideos(
-    (videos) => {
-      // On very first boot before the admin seeds/migrates Firestore, preserve static fallback HTML.
-      if (videos.length === 0 && !hasCloudData) {
-        return;
-      }
+  void syncFromFirestore();
 
-      hasCloudData = true;
-      const signature = JSON.stringify(
-        videos.map((v) => [v.id, v.title, v.videoUrl, v.thumbnailUrl, v.category, v.description, v.order])
-      );
-      if (signature === lastSignature) return;
-      lastSignature = signature;
-
-      renderVideos(videos);
-    },
-    (error) => {
-      console.warn('Public portfolio Firestore sync error (keeping current view):', error.message);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      void syncFromFirestore();
     }
-  );
+  });
 }
 
 if (document.readyState === 'loading') {

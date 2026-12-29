@@ -10,7 +10,8 @@
     "ignore": [
       "firebase.json",
       "**/.*",
-      "**/node_modules/**"
+      "**/node_modules/**",
+      "assets/aistudio/**"
     ],
     "rewrites": [
       {
@@ -37,7 +38,7 @@
         ]
       },
       {
-        "source": "/{index.html,admin/index.html,script.js,video-controls.js,editing-tools.js,portfolio-sync.js,splash.js}",
+        "source": "/{index.html,admin/index.html,script.js,video-controls.js,editing-tools.js,what-we-do.css,what-we-do.js,contact.css,contact.js}",
         "headers": [
           {
             "key": "Cache-Control",

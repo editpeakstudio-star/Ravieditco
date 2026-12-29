@@ -11,13 +11,12 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { PortfolioVideo, VideoFormData } from '../types/video';
 import { OperationType, db, handleFirestoreError } from './firebase';
-import { isSafeHttpUrl, isSafeHttpsUrl } from './videoUtils';
+import { isSafeHttpsUrl } from './videoUtils';
 
 export const VIDEOS_COLLECTION = 'portfolioVideos';
 export const APPROVED_ADMIN_EMAILS = [
@@ -143,38 +142,6 @@ export function subscribeAdminVideos(
     (snapshot) => {
       const list = snapshot.docs
         .map((d) => docToPortfolioVideo(d.id, d.data() as Record<string, unknown>))
-        .sort((a, b) => a.order - b.order);
-      onData(list);
-    },
-    (error) => {
-      try {
-        handleFirestoreError(error, OperationType.LIST, VIDEOS_COLLECTION);
-      } catch (wrapped) {
-        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
-      }
-    }
-  );
-}
-
-/**
- * Subscribes to ONLY visible portfolio videos for public visitors (no login required).
- * Enforces rule-side filter (`where('status', '==', 'visible')`) so hidden drafts never leak.
- */
-export function subscribePublicVideos(
-  onData: (videos: PortfolioVideo[]) => void,
-  onError: (err: Error) => void
-): Unsubscribe {
-  const q = query(
-    collection(db, VIDEOS_COLLECTION),
-    where('status', '==', 'visible'),
-    limit(100)
-  );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs
-        .map((d) => docToPortfolioVideo(d.id, d.data() as Record<string, unknown>))
-        .filter((v) => isSafeHttpUrl(v.videoUrl))
         .sort((a, b) => a.order - b.order);
       onData(list);
     },

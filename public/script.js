@@ -60,7 +60,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       } catch (error) {
 
-        console.log("Video playback error:", error);
+        console.warn("Video playback error:", error);
 
       }
 
@@ -150,7 +150,7 @@ document.addEventListener("DOMContentLoaded", () => {
   ========================= */
 
   const revealItems = document.querySelectorAll(
-    ".work-card, .service, .section-heading, .contact-section"
+    ".work-card, .section-heading"
   );
 
   const revealObserver = new IntersectionObserver(
@@ -195,9 +195,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   revealStyle.textContent = `
     .work-card.visible,
-    .service.visible,
-    .section-heading.visible,
-    .contact-section.visible {
+    .section-heading.visible {
       opacity: 1 !important;
       transform: translateY(0) !important;
     }
@@ -255,15 +253,15 @@ document.addEventListener("DOMContentLoaded", () => {
      PHONE TILT RESET
   ========================= */
 
-  window.addEventListener("mouseleave", () => {
+  if (phone && window.innerWidth > 850) {
 
-    if (phone && window.innerWidth > 850) {
+    window.addEventListener("mouseleave", () => {
 
       phone.style.transform =
         "translate3d(0,0,0) rotateX(0deg) rotateY(0deg)";
 
-    }
+    });
 
-  });
+  }
 
 });
