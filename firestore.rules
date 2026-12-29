@@ -1,0 +1,123 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedGoogleUser() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
+    // Strictly restrict admin access to the two approved verified Google accounts only.
+    function isAdmin() {
+      return isVerifiedGoogleUser() &&
+        request.auth.token.email in [
+          'ravi.editco8@gmail.com',
+          'editpeakstudio@gmail.com'
+        ];
+    }
+
+    function isValidPortfolioVideo(data) {
+      return data.keys().hasAll([
+        'title',
+        'videoUrl',
+        'thumbnailUrl',
+        'category',
+        'description',
+        'status',
+        'order',
+        'createdAt',
+        'updatedAt',
+        'updatedBy'
+      ]) &&
+      data.keys().hasOnly([
+        'title',
+        'videoUrl',
+        'thumbnailUrl',
+        'category',
+        'description',
+        'status',
+        'order',
+        'createdAt',
+        'updatedAt',
+        'updatedBy'
+      ]) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.videoUrl is string && data.videoUrl.size() >= 8 && data.videoUrl.size() <= 2048 && data.videoUrl.matches('^https://.+') &&
+      data.thumbnailUrl is string && data.thumbnailUrl.size() <= 2048 && (data.thumbnailUrl == '' || data.thumbnailUrl.matches('^https://.+')) &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+      data.description is string && data.description.size() <= 600 &&
+      data.status is string && data.status in ['visible', 'hidden'] &&
+      data.order is number && data.order >= 0 && data.order <= 10000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp &&
+      data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 && data.updatedBy == request.auth.uid;
+    }
+
+    // --- Portfolio Videos Collection ---
+    match /portfolioVideos/{videoId} {
+      // Public visitors can read only visible videos; approved Google admins can read all.
+      allow get: if isValidId(videoId) && (
+        (resource != null && existing().status == 'visible') || isAdmin()
+      );
+
+      // Enforces rule-side filtering so public queries cannot scrape hidden drafts.
+      allow list: if existing().status == 'visible' || isAdmin();
+
+      // Order: Auth -> Static Validation -> Admin Allowlist
+      allow create: if isSignedIn() &&
+        isValidId(videoId) &&
+        isValidPortfolioVideo(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isSignedIn() &&
+        isValidId(videoId) &&
+        isValidPortfolioVideo(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title',
+          'videoUrl',
+          'thumbnailUrl',
+          'category',
+          'description',
+          'status',
+          'order',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        isAdmin();
+
+      allow delete: if isSignedIn() && isValidId(videoId) && isAdmin();
+    }
+
+    // Extra admin allowlist collection is locked down because only the two approved Google accounts are authorized.
+    match /admins/{adminUid} {
+      allow read, write: if false;
+    }
+  }
+}

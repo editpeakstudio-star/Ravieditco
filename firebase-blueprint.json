@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "PortfolioVideo": {
+      "title": "Portfolio Video",
+      "description": "A single video item displayed on the public RaviEditCo portfolio and managed from the admin panel.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display title of the video card."
+        },
+        "videoUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 2048,
+          "pattern": "^https://.+",
+          "description": "External HTTPS URL for YouTube, Vimeo, or direct MP4/WebM/MOV video file."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^(|https://.+)$",
+          "description": "Optional custom thumbnail HTTPS URL, or empty string."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Category label shown on the video badge."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Optional short description of the edit."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["visible", "hidden"],
+          "description": "Controls whether the video appears on the public portfolio."
+        },
+        "order": {
+          "type": "number",
+          "description": "Zero-based display position used to sort videos on the public site."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp recorded when the document is created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp recorded on every create or update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the authorized admin who created or last updated the video."
+        }
+      },
+      "required": [
+        "title",
+        "videoUrl",
+        "thumbnailUrl",
+        "category",
+        "description",
+        "status",
+        "order",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "AdminMember": {
+      "title": "Admin Member",
+      "description": "Authorized admin user record isolated from public reads. Used by Firestore security rules for RBAC.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Email address of the authorized admin account."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Fixed RBAC role identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp when admin access was granted (immutable)."
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the admin who granted access."
+        }
+      },
+      "required": ["email", "role", "createdAt", "addedBy"]
+    }
+  },
+  "firestore": {
+    "/portfolioVideos/{videoId}": {
+      "schema": { "$ref": "#/entities/PortfolioVideo" },
+      "description": "Central portfolio video catalog. Publicly readable only when status == 'visible'; writable exclusively by verified admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Protected admin allowlist containing PII (email). Readable only by the matching admin user or existing admins; writable only by existing admins."
+    }
+  }
+}

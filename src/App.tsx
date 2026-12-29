@@ -1,68 +1,94 @@
-import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  CheckCircle2,
+  Cloud,
   Database,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   Film,
-  KeyRound,
   LayoutDashboard,
-  Lock,
+  Loader2,
+  LogOut,
   Menu,
   Pencil,
   Plus,
   RotateCcw,
   Search,
-  Settings,
+  ShieldCheck,
   Trash2,
   Upload,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
-  createVideo,
-  deleteVideo,
   exportVideosAsJson,
-  loadVideos,
-  moveVideo,
   parseImportedVideosJson,
-  reorderVideosById,
-  resetDefaultVideos,
-  saveVideos,
-  toggleVideoStatus,
-  updateVideo,
 } from './lib/portfolioStorage';
-import { clearLocalLock, setLocalLock, verifyLocalLock } from './lib/localLock';
+import { auth, authPersistenceReady } from './lib/firebase';
+import {
+  APPROVED_ADMIN_EMAILS,
+  checkIsAuthorizedAdmin,
+  createVideoInFirestore,
+  deleteVideoInFirestore,
+  importVideosSafelyToFirestore,
+  reorderVideosInFirestore,
+  subscribeAdminVideos,
+  toggleVideoStatusInFirestore,
+  updateVideoInFirestore,
+} from './lib/firestorePortfolio';
 import { formatShortDate, getVideoPlatformLabel } from './lib/videoUtils';
-import { PORTFOLIO_STORAGE_KEY, PortfolioVideo, VideoFormData } from './types/video';
+import {
+  DEFAULT_PORTFOLIO_VIDEOS,
+  PORTFOLIO_STORAGE_KEY,
+  PortfolioVideo,
+  VideoFormData,
+} from './types/video';
 import { AdminAccessGate } from './components/AdminAccessGate';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { VideoFormModal } from './components/VideoFormModal';
 import { VideoOrderList } from './components/VideoOrderList';
 import { VideoThumbnail } from './components/VideoThumbnail';
 
-type AdminSection = 'overview' | 'videos' | 'order' | 'data' | 'settings';
+type AdminSection = 'overview' | 'videos' | 'order' | 'data' | 'account';
 type StatusFilter = 'all' | 'visible' | 'hidden';
+type AuthGateState = 'loading' | 'unauthenticated' | 'unverified' | 'unauthorized' | 'authorized';
 
 const NAV_ITEMS: { id: AdminSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'videos', label: 'Videos', icon: Film },
-  { id: 'order', label: 'Order & Preview', icon: ArrowUpDown },
-  { id: 'data', label: 'Data & Backup', icon: Database },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'order', label: 'Order', icon: ArrowUpDown },
+  { id: 'data', label: 'Backup', icon: Database },
+  { id: 'account', label: 'Account', icon: UserCheck },
 ];
 
+function readLegacyLocalVideos(): PortfolioVideo[] {
+  try {
+    const raw = window.localStorage.getItem(PORTFOLIO_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = parseImportedVideosJson(raw);
+    return parsed;
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
-  // Unlocked state lives strictly in memory — never stored in LocalStorage or sessionStorage.
-  const [unlocked, setUnlocked] = useState(false);
+  const [authState, setAuthState] = useState<AuthGateState>('loading');
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [section, setSection] = useState<AdminSection>('overview');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [videos, setVideos] = useState<PortfolioVideo[]>(() => loadVideos());
+  const [videos, setVideos] = useState<PortfolioVideo[]>([]);
+  const [videosLoading, setVideosLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -70,16 +96,10 @@ export default function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingVideo, setEditingVideo] = useState<PortfolioVideo | null>(null);
   const [videoToDelete, setVideoToDelete] = useState<PortfolioVideo | null>(null);
-  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
-  const [confirmClearLockOpen, setConfirmClearLockOpen] = useState(false);
+  const [confirmSeedOpen, setConfirmSeedOpen] = useState(false);
+  const [migrating, setMigrating] = useState(false);
 
-  const [currentPasscode, setCurrentPasscode] = useState('');
-  const [newPasscode, setNewPasscode] = useState('');
-  const [confirmNewPasscode, setConfirmNewPasscode] = useState('');
-  const [showPasscodes, setShowPasscodes] = useState(false);
-  const [passcodeError, setPasscodeError] = useState('');
-  const [passcodeSuccess, setPasscodeSuccess] = useState('');
-  const [passcodeBusy, setPasscodeBusy] = useState(false);
+  const [legacyCount, setLegacyCount] = useState<number>(() => readLegacyLocalVideos().length);
 
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'error' } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -90,20 +110,63 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 3200);
+    const timer = window.setTimeout(() => setToast(null), 3600);
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Keep admin tabs synchronized if LocalStorage changes in another tab.
-  useEffect(() => {
-    function handleStorage(event: StorageEvent) {
-      if (event.key === PORTFOLIO_STORAGE_KEY) {
-        setVideos(loadVideos());
-      }
+  const evaluateUser = useCallback(async (user: User | null) => {
+    if (!user) {
+      setCurrentUser(null);
+      setAuthState('unauthenticated');
+      return;
     }
-    window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+    setCurrentUser(user);
+    if (!user.emailVerified) {
+      setAuthState('unverified');
+      return;
+    }
+    const allowed = await checkIsAuthorizedAdmin(user);
+    setAuthState(allowed ? 'authorized' : 'unauthorized');
   }, []);
+
+  // Subscribe to persistent Firebase Auth session across browser restarts.
+  useEffect(() => {
+    let active = true;
+    let unsubscribe = () => {};
+
+    void authPersistenceReady.then(() => {
+      if (!active) return;
+      unsubscribe = onAuthStateChanged(auth, (user) => {
+        if (!active) return;
+        void evaluateUser(user);
+      });
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [evaluateUser]);
+
+  // Subscribe to real-time Cloud Firestore portfolio videos once authorized.
+  useEffect(() => {
+    if (authState !== 'authorized' || !currentUser) return;
+    setVideosLoading(true);
+    setLegacyCount(readLegacyLocalVideos().length);
+
+    const unsubscribe = subscribeAdminVideos(
+      (nextList) => {
+        setVideos(nextList);
+        setVideosLoading(false);
+      },
+      (err) => {
+        setVideosLoading(false);
+        showToast(err.message || 'Could not sync portfolio from Firestore.', 'error');
+      }
+    );
+
+    return () => unsubscribe();
+  }, [authState, currentUser?.uid]);
 
   const totalCount = videos.length;
   const activeCount = useMemo(
@@ -146,71 +209,145 @@ export default function App() {
     setModalOpen(true);
   }
 
-  function handleSaveVideo(data: VideoFormData) {
+  async function handleSaveVideo(data: VideoFormData) {
+    if (!currentUser) return;
     try {
       if (editingVideo) {
-        const next = updateVideo(videos, editingVideo.id, data);
-        setVideos(next);
-        showToast(`Updated "${data.title}".`);
+        await updateVideoInFirestore(editingVideo.id, data, currentUser.uid);
+        showToast(`Updated "${data.title}" — live on all devices.`);
       } else {
-        const next = createVideo(videos, data);
-        setVideos(next);
-        showToast(`Added "${data.title}" to portfolio.`);
+        const nextOrder = videos.length > 0 ? Math.max(...videos.map((v) => v.order)) + 1 : 0;
+        await createVideoInFirestore(data, nextOrder, currentUser.uid);
+        showToast(`Added "${data.title}" — live on all devices.`);
       }
       setModalOpen(false);
       setEditingVideo(null);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not save video.', 'error');
+      throw err;
     }
   }
 
-  function handleConfirmDelete() {
+  async function handleConfirmDelete() {
     if (!videoToDelete) return;
-    const next = deleteVideo(videos, videoToDelete.id);
-    setVideos(next);
-    showToast(`Deleted "${videoToDelete.title}".`);
+    const target = videoToDelete;
     setVideoToDelete(null);
+    try {
+      await deleteVideoInFirestore(target.id);
+      showToast(`Deleted "${target.title}" from all devices.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not delete video.', 'error');
+    }
   }
 
-  function handleToggleStatus(id: string) {
+  async function handleToggleStatus(id: string) {
+    if (!currentUser) return;
     const target = videos.find((v) => v.id === id);
-    const next = toggleVideoStatus(videos, id);
-    setVideos(next);
-    if (target) {
+    if (!target) return;
+    try {
+      await toggleVideoStatusInFirestore(target, currentUser.uid);
       showToast(
         target.status === 'visible'
           ? `"${target.title}" is now hidden from the public portfolio.`
           : `"${target.title}" is now visible on the public portfolio.`
       );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not update visibility.', 'error');
     }
   }
 
-  function handleMove(id: string, direction: 'up' | 'down') {
-    setVideos((prev) => moveVideo(prev, id, direction));
+  async function handleMove(id: string, direction: 'up' | 'down') {
+    if (!currentUser) return;
+    const ordered = [...videos].sort((a, b) => a.order - b.order);
+    const index = ordered.findIndex((v) => v.id === id);
+    if (index === -1) return;
+    const target = direction === 'up' ? index - 1 : index + 1;
+    if (target < 0 || target >= ordered.length) return;
+    const copy = [...ordered];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(target, 0, moved);
+    try {
+      await reorderVideosInFirestore(copy, currentUser.uid);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not reorder videos.', 'error');
+    }
   }
 
-  function handleReorderById(sourceId: string, targetId: string) {
-    setVideos((prev) => reorderVideosById(prev, sourceId, targetId));
-    showToast('Updated portfolio display order.');
+  async function handleReorderById(sourceId: string, targetId: string) {
+    if (!currentUser || sourceId === targetId) return;
+    const ordered = [...videos].sort((a, b) => a.order - b.order);
+    const fromIdx = ordered.findIndex((v) => v.id === sourceId);
+    const toIdx = ordered.findIndex((v) => v.id === targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+    const copy = [...ordered];
+    const [moved] = copy.splice(fromIdx, 1);
+    copy.splice(toIdx, 0, moved);
+    try {
+      await reorderVideosInFirestore(copy, currentUser.uid);
+      showToast('Updated portfolio display order on all devices.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not reorder videos.', 'error');
+    }
   }
 
-  function handleResetDefaults() {
-    setVideos(resetDefaultVideos());
-    setConfirmResetOpen(false);
-    showToast('Restored the 8 default RaviEditCo videos.');
+  async function handleMigrateLocalStorage() {
+    if (!currentUser) return;
+    const legacy = readLegacyLocalVideos();
+    if (legacy.length === 0) {
+      showToast('No saved LocalStorage videos found in this browser.', 'error');
+      return;
+    }
+    setMigrating(true);
+    try {
+      const { added, skipped } = await importVideosSafelyToFirestore(legacy, currentUser.uid);
+      showToast(
+        added > 0
+          ? `Migrated ${added} new video${added === 1 ? '' : 's'} to Firestore${skipped > 0 ? ` (${skipped} already existed)` : ''}.`
+          : `All ${skipped} LocalStorage videos are already in Firestore.`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Migration failed.', 'error');
+    } finally {
+      setMigrating(false);
+    }
   }
 
-  function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
+  async function handleSeedMissingOriginals() {
+    if (!currentUser) return;
+    setConfirmSeedOpen(false);
+    setMigrating(true);
+    try {
+      const { added, skipped } = await importVideosSafelyToFirestore(
+        DEFAULT_PORTFOLIO_VIDEOS,
+        currentUser.uid
+      );
+      showToast(
+        added > 0
+          ? `Added ${added} original RaviEditCo video${added === 1 ? '' : 's'} to Firestore${skipped > 0 ? ` (${skipped} already existed)` : ''}.`
+          : `All ${skipped} original videos are already in Firestore.`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not add original videos.', 'error');
+    } finally {
+      setMigrating(false);
+    }
+  }
+
+  async function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    if (!file) return;
+    if (!file || !currentUser) return;
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const content = typeof reader.result === 'string' ? reader.result : '';
         const imported = parseImportedVideosJson(content);
-        setVideos(saveVideos(imported));
-        showToast(`Imported ${imported.length} portfolio videos.`);
+        const { added, skipped } = await importVideosSafelyToFirestore(imported, currentUser.uid);
+        showToast(
+          added > 0
+            ? `Imported ${added} new video${added === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} duplicates skipped)` : ''}.`
+            : `No new videos added (${skipped} already in Firestore).`
+        );
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Invalid JSON backup file.', 'error');
       } finally {
@@ -220,75 +357,42 @@ export default function App() {
     reader.readAsText(file);
   }
 
-  async function handleChangePasscode(event: FormEvent) {
-    event.preventDefault();
-    setPasscodeError('');
-    setPasscodeSuccess('');
-
-    if (!currentPasscode) {
-      setPasscodeError('Enter your current passcode.');
-      return;
-    }
-    if (newPasscode.length < 4) {
-      setPasscodeError('New passcode must be at least 4 characters.');
-      return;
-    }
-    if (newPasscode !== confirmNewPasscode) {
-      setPasscodeError('New passcodes do not match.');
-      return;
-    }
-    if (newPasscode === currentPasscode) {
-      setPasscodeError('New passcode must be different from your current passcode.');
-      return;
-    }
-
-    setPasscodeBusy(true);
-    try {
-      const valid = await verifyLocalLock(currentPasscode);
-      if (!valid) {
-        setPasscodeError('Current passcode is incorrect.');
-        return;
-      }
-
-      await setLocalLock(newPasscode);
-      setCurrentPasscode('');
-      setNewPasscode('');
-      setConfirmNewPasscode('');
-      setShowPasscodes(false);
-      setPasscodeSuccess('Passcode updated successfully.');
-      showToast('Admin passcode updated.');
-    } catch {
-      setPasscodeError('Browser cryptography is unavailable in this context.');
-    } finally {
-      setPasscodeBusy(false);
-    }
-  }
-
-  function handleClearLock() {
-    clearLocalLock();
-    setConfirmClearLockOpen(false);
-    setUnlocked(false);
+  async function handleSignOut() {
+    await signOut(auth);
   }
 
   function navigate(target: AdminSection) {
     setSection(target);
     setMobileMenuOpen(false);
-    if (target !== 'settings') {
-      setPasscodeError('');
-      setPasscodeSuccess('');
-    }
   }
 
-  if (!unlocked) {
-    return <AdminAccessGate onUnlock={() => setUnlocked(true)} />;
+  if (authState === 'loading') {
+    return (
+      <div className="min-h-screen bg-[#06070A] text-[#F4F6FA] flex items-center justify-center">
+        <div className="flex items-center gap-3 text-sm text-[#8B95A7]">
+          <Loader2 className="w-4 h-4 animate-spin text-[#2F7BFF]" />
+          <span>Checking Firebase session...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (authState !== 'authorized') {
+    return (
+      <AdminAccessGate
+        authState={authState}
+        user={currentUser}
+        onRefreshAccess={() => evaluateUser(auth.currentUser)}
+      />
+    );
   }
 
   const sectionTitleMap: Record<AdminSection, string> = {
     overview: 'Overview',
-    videos: 'Manage Videos',
-    order: 'Order & Preview',
-    data: 'Data & Backup',
-    settings: 'Settings',
+    videos: 'Videos',
+    order: 'Order',
+    data: 'Backup',
+    account: 'Account',
   };
 
   const sidebarContent = (
@@ -367,11 +471,11 @@ export default function App() {
         </a>
         <button
           type="button"
-          onClick={() => setUnlocked(false)}
+          onClick={() => void handleSignOut()}
           className="w-full h-10 px-3 rounded-lg text-xs font-medium text-[#8B95A7] hover:text-white hover:bg-[#121722] flex items-center gap-2.5 transition-colors whitespace-nowrap cursor-pointer"
         >
-          <Lock className="w-3.5 h-3.5 shrink-0" />
-          <span>Lock Panel</span>
+          <LogOut className="w-3.5 h-3.5 shrink-0" />
+          <span>Sign Out</span>
         </button>
       </div>
     </div>
@@ -447,8 +551,32 @@ export default function App() {
                     Portfolio Overview
                   </h1>
                   <p className="mt-1 text-sm text-[#8B95A7]">
-                    Manage which edits appear on RaviEditCo. Stored locally in this browser.
+                    Manage which edits appear on RaviEditCo. Synced in real time via Cloud Firestore.
                   </p>
+                  {!videosLoading && videos.length === 0 && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2.5">
+                      {legacyCount > 0 && (
+                        <button
+                          type="button"
+                          disabled={migrating}
+                          onClick={() => void handleMigrateLocalStorage()}
+                          className="h-9 px-3.5 rounded-lg bg-[#2F7BFF] hover:bg-[#4A8FFF] disabled:opacity-60 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Cloud className="w-3.5 h-3.5" />
+                          Migrate {legacyCount} LocalStorage Video{legacyCount === 1 ? '' : 's'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={migrating}
+                        onClick={() => setConfirmSeedOpen(true)}
+                        className="h-9 px-3.5 rounded-lg border border-[#1E2636] hover:bg-[#121722] disabled:opacity-60 text-xs font-medium text-[#D6DCE8] inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Add Original 8 Videos
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -466,7 +594,7 @@ export default function App() {
                   <p className="mt-3 text-3xl font-semibold text-white font-mono tabular-nums">
                     {totalCount}
                   </p>
-                  <p className="mt-1 text-xs text-[#5C6678]">Saved in browser LocalStorage</p>
+                  <p className="mt-1 text-xs text-[#5C6678]">Synced in Cloud Firestore</p>
                 </div>
 
                 <div className="bg-[#0D1017] border border-[#1E2636] rounded-xl p-5">
@@ -997,7 +1125,7 @@ export default function App() {
             </>
           )}
 
-          {/* DATA & BACKUP */}
+          {/* BACKUP */}
           {section === 'data' && (
             <>
               <div>
@@ -1005,10 +1133,11 @@ export default function App() {
                   className="text-2xl font-bold tracking-tight text-white"
                   style={{ fontFamily: 'var(--font-display)' }}
                 >
-                  Data & Backup
+                  Backup &amp; Migration
                 </h1>
                 <p className="mt-1 text-sm text-[#8B95A7]">
-                  Export or restore your LocalStorage portfolio catalog and manage the browser lock.
+                  Export Cloud Firestore videos or safely import backups without duplicating or
+                  overwriting existing records.
                 </p>
               </div>
 
@@ -1019,12 +1148,11 @@ export default function App() {
                       className="text-sm font-semibold text-white"
                       style={{ fontFamily: 'var(--font-display)' }}
                     >
-                      Backup & Restore (JSON)
+                      JSON Backup
                     </h2>
                     <p className="mt-1.5 text-xs text-[#8B95A7] leading-relaxed">
-                      Because data is stored in this browser&apos;s LocalStorage (not Firebase or a
-                      server), export a JSON backup before switching devices or clearing browser
-                      data.
+                      Download a snapshot of your live Firestore portfolio catalog, or import a
+                      backup JSON file. Duplicate IDs and video URLs are skipped automatically.
                     </p>
                   </div>
 
@@ -1065,31 +1193,35 @@ export default function App() {
                       className="text-sm font-semibold text-white"
                       style={{ fontFamily: 'var(--font-display)' }}
                     >
-                      Default Catalog & Local Lock
+                      Original Catalog &amp; Migration
                     </h2>
                     <p className="mt-1.5 text-xs text-[#8B95A7] leading-relaxed">
-                      Restore the original 8 RaviEditCo portfolio videos or reset the local
-                      browser passcode lock.
+                      Safely add any missing original portfolio videos into Firestore without
+                      deleting or overwriting existing items.
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmResetOpen(true)}
-                      className="h-10 px-4 rounded-lg border border-[#1E2636] hover:bg-[#121722] text-xs font-medium text-[#D6DCE8] inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Reset Defaults
-                    </button>
+                    {legacyCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={migrating}
+                        onClick={() => void handleMigrateLocalStorage()}
+                        className="h-10 px-4 rounded-lg bg-[#2F7BFF] hover:bg-[#4A8FFF] disabled:opacity-60 text-xs font-semibold text-white inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Cloud className="w-3.5 h-3.5" />
+                        Migrate Local ({legacyCount})
+                      </button>
+                    )}
 
                     <button
                       type="button"
-                      onClick={() => setConfirmClearLockOpen(true)}
-                      className="h-10 px-4 rounded-lg border border-[#1E2636] hover:bg-red-500/10 hover:text-red-400 text-xs font-medium text-[#8B95A7] inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                      disabled={migrating}
+                      onClick={() => setConfirmSeedOpen(true)}
+                      className="h-10 px-4 rounded-lg border border-[#1E2636] hover:bg-[#121722] disabled:opacity-60 text-xs font-medium text-[#D6DCE8] inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                     >
-                      <Lock className="w-3.5 h-3.5" />
-                      Reset Local Lock
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Add Missing Originals
                     </button>
                   </div>
                 </div>
@@ -1097,199 +1229,94 @@ export default function App() {
 
               <div className="bg-[#0D1017] border border-[#1E2636] rounded-xl p-5 space-y-2">
                 <h2
-                  className="text-sm font-semibold text-white"
+                  className="text-sm font-semibold text-white flex items-center gap-2"
                   style={{ fontFamily: 'var(--font-display)' }}
                 >
-                  Client-Side Storage & Access Limitations
+                  <ShieldCheck className="w-4 h-4 text-[#2F7BFF]" />
+                  Live Cloud Sync Status
                 </h2>
                 <ul className="text-xs text-[#8B95A7] leading-relaxed space-y-1.5 list-disc pl-4">
                   <li>
-                    All edits live in browser LocalStorage under{' '}
-                    <span className="font-mono text-[#D6DCE8]">{PORTFOLIO_STORAGE_KEY}</span>.
-                    Changes only apply to this browser and device until exported or backed by a
-                    server database.
+                    Published videos (<span className="font-mono text-[#D6DCE8]">status: visible</span>)
+                    appear automatically on the public portfolio for all visitors with no login or
+                    redeploy needed.
                   </li>
                   <li>
-                    No Firebase Authentication, Firestore, Realtime Database, or hardcoded admin
-                    password is used anywhere in this project.
+                    Hidden videos are readable only by approved admin Google accounts and never
+                    exposed publicly.
                   </li>
                   <li>
-                    The local browser lock is convenience-only and cannot stop someone with direct
-                    access to the device or browser developer tools. Add server-side auth before
-                    exposing private admin workflows publicly.
+                    Legacy browser data (<span className="font-mono text-[#D6DCE8]">{PORTFOLIO_STORAGE_KEY}</span>)
+                    is never overwritten or deleted.
                   </li>
                 </ul>
               </div>
             </>
           )}
 
-          {/* SETTINGS */}
-          {section === 'settings' && (
+          {/* ACCOUNT */}
+          {section === 'account' && (
             <>
               <div>
                 <h1
                   className="text-2xl font-bold tracking-tight text-white"
                   style={{ fontFamily: 'var(--font-display)' }}
                 >
-                  Settings
+                  Admin Account
                 </h1>
                 <p className="mt-1 text-sm text-[#8B95A7]">
-                  Update your local admin passcode and manage access for this browser.
+                  Your persistent Google Sign-In session and approved admin access list.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-                <div className="bg-[#0D1017] border border-[#1E2636] rounded-xl p-5 space-y-5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h2
-                        className="text-sm font-semibold text-white flex items-center gap-2"
-                        style={{ fontFamily: 'var(--font-display)' }}
-                      >
-                        <KeyRound className="w-4 h-4 text-[#2F7BFF]" />
-                        Change Passcode
-                      </h2>
-                      <p className="mt-1.5 text-xs text-[#8B95A7] leading-relaxed">
-                        Verify your current passcode before setting a new local passcode for this
-                        browser.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowPasscodes((prev) => !prev)}
-                      aria-label={showPasscodes ? 'Hide passcodes' : 'Show passcodes'}
-                      className="w-8 h-8 shrink-0 flex items-center justify-center rounded-md border border-[#1E2636] text-[#8B95A7] hover:text-white hover:bg-[#121722] transition-colors cursor-pointer"
-                    >
-                      {showPasscodes ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-
-                  <form onSubmit={handleChangePasscode} className="space-y-4">
-                    <div>
-                      <label
-                        htmlFor="current-passcode"
-                        className="block text-xs font-medium text-[#8B95A7] mb-2"
-                      >
-                        Current passcode
-                      </label>
-                      <input
-                        id="current-passcode"
-                        type={showPasscodes ? 'text' : 'password'}
-                        autoComplete="current-password"
-                        value={currentPasscode}
-                        onChange={(e) => {
-                          setCurrentPasscode(e.target.value);
-                          if (passcodeError) setPasscodeError('');
-                          if (passcodeSuccess) setPasscodeSuccess('');
-                        }}
-                        placeholder="Enter current passcode"
-                        className="w-full h-11 rounded-lg bg-[#06070A] border border-[#1E2636] px-3.5 text-sm text-white placeholder:text-[#5C6678] focus:border-[#2F7BFF] focus:outline-none transition-colors"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="new-passcode"
-                        className="block text-xs font-medium text-[#8B95A7] mb-2"
-                      >
-                        New passcode
-                      </label>
-                      <input
-                        id="new-passcode"
-                        type={showPasscodes ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        value={newPasscode}
-                        onChange={(e) => {
-                          setNewPasscode(e.target.value);
-                          if (passcodeError) setPasscodeError('');
-                          if (passcodeSuccess) setPasscodeSuccess('');
-                        }}
-                        placeholder="At least 4 characters"
-                        className="w-full h-11 rounded-lg bg-[#06070A] border border-[#1E2636] px-3.5 text-sm text-white placeholder:text-[#5C6678] focus:border-[#2F7BFF] focus:outline-none transition-colors"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="confirm-new-passcode"
-                        className="block text-xs font-medium text-[#8B95A7] mb-2"
-                      >
-                        Confirm new passcode
-                      </label>
-                      <input
-                        id="confirm-new-passcode"
-                        type={showPasscodes ? 'text' : 'password'}
-                        autoComplete="new-password"
-                        value={confirmNewPasscode}
-                        onChange={(e) => {
-                          setConfirmNewPasscode(e.target.value);
-                          if (passcodeError) setPasscodeError('');
-                          if (passcodeSuccess) setPasscodeSuccess('');
-                        }}
-                        placeholder="Re-enter new passcode"
-                        className="w-full h-11 rounded-lg bg-[#06070A] border border-[#1E2636] px-3.5 text-sm text-white placeholder:text-[#5C6678] focus:border-[#2F7BFF] focus:outline-none transition-colors"
-                      />
-                    </div>
-
-                    {passcodeError && (
-                      <p role="alert" className="text-xs text-red-400 leading-relaxed">
-                        {passcodeError}
-                      </p>
-                    )}
-
-                    {passcodeSuccess && (
-                      <p
-                        role="status"
-                        className="text-xs text-emerald-400 leading-relaxed flex items-center gap-1.5"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        {passcodeSuccess}
-                      </p>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={passcodeBusy}
-                      className="h-10 px-4 rounded-lg bg-[#2F7BFF] hover:bg-[#4A8FFF] disabled:opacity-60 text-xs font-semibold text-white inline-flex items-center gap-2 transition-colors cursor-pointer"
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      {passcodeBusy ? 'Updating...' : 'Update Passcode'}
-                    </button>
-                  </form>
-                </div>
-
-                <div className="bg-[#0D1017] border border-[#1E2636] rounded-xl p-5 flex flex-col justify-between gap-5">
+                <div className="bg-[#0D1017] border border-[#1E2636] rounded-xl p-5 space-y-4">
                   <div>
                     <h2
-                      className="text-sm font-semibold text-white flex items-center gap-2"
+                      className="text-sm font-semibold text-white"
                       style={{ fontFamily: 'var(--font-display)' }}
                     >
-                      <Lock className="w-4 h-4 text-[#2F7BFF]" />
-                      Session Access
+                      Signed-In Session
                     </h2>
                     <p className="mt-1.5 text-xs text-[#8B95A7] leading-relaxed">
-                      Lock this workspace now to return to the passcode prompt. Your saved portfolio
-                      videos remain untouched in LocalStorage.
+                      Signed in with verified Google account{' '}
+                      <span className="text-white font-medium">{currentUser?.email}</span>. Your
+                      session persists across browser restarts on mobile and desktop.
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCurrentPasscode('');
-                        setNewPasscode('');
-                        setConfirmNewPasscode('');
-                        setPasscodeError('');
-                        setPasscodeSuccess('');
-                        setShowPasscodes(false);
-                        setUnlocked(false);
-                      }}
-                      className="h-10 px-4 rounded-lg border border-[#1E2636] hover:bg-[#121722] text-xs font-medium text-[#D6DCE8] inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      Lock Admin Panel
-                    </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className="h-10 px-4 rounded-lg border border-[#1E2636] hover:bg-[#121722] text-xs font-medium text-[#D6DCE8] inline-flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out
+                  </button>
+                </div>
+
+                <div className="bg-[#0D1017] border border-[#1E2636] rounded-xl p-5 space-y-3">
+                  <h2
+                    className="text-sm font-semibold text-white flex items-center gap-2"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    <ShieldCheck className="w-4 h-4 text-[#2F7BFF]" />
+                    Approved Admin Accounts
+                  </h2>
+                  <p className="text-xs text-[#8B95A7] leading-relaxed">
+                    Enforced server-side by Firestore and Storage security rules. Only these two
+                    verified Google accounts can manage portfolio videos:
+                  </p>
+                  <div className="space-y-2 pt-1">
+                    {APPROVED_ADMIN_EMAILS.map((email) => (
+                      <div
+                        key={email}
+                        className="flex items-center justify-between gap-2 text-xs bg-[#06070A] border border-[#1E2636] rounded-lg px-3 py-2.5"
+                      >
+                        <span className="font-mono text-[#D6DCE8] truncate">{email}</span>
+                        <span className="text-[11px] text-emerald-400 shrink-0">Admin</span>
+                      </div>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -1315,34 +1342,23 @@ export default function App() {
         title="Delete Video"
         description={
           videoToDelete
-            ? `Remove "${videoToDelete.title}" from your portfolio? It will immediately disappear from the public website on this browser.`
+            ? `Remove "${videoToDelete.title}" from Cloud Firestore? It will immediately disappear from the public website on all devices.`
             : ''
         }
         confirmLabel="Delete Video"
         destructive
-        onConfirm={handleConfirmDelete}
+        onConfirm={() => void handleConfirmDelete()}
         onCancel={() => setVideoToDelete(null)}
       />
 
-      {/* Reset Defaults Confirmation */}
+      {/* Safe Seed Confirmation */}
       <ConfirmDialog
-        open={confirmResetOpen}
-        title="Restore Default Portfolio Videos"
-        description="Replace your current LocalStorage video list with the 8 original RaviEditCo videos?"
-        confirmLabel="Restore Defaults"
-        onConfirm={handleResetDefaults}
-        onCancel={() => setConfirmResetOpen(false)}
-      />
-
-      {/* Clear Lock Confirmation */}
-      <ConfirmDialog
-        open={confirmClearLockOpen}
-        title="Reset Local Browser Lock"
-        description="This removes your saved passcode hash from this browser and returns you to the first-run setup screen. Your video list stays untouched."
-        confirmLabel="Reset Lock"
-        destructive
-        onConfirm={handleClearLock}
-        onCancel={() => setConfirmClearLockOpen(false)}
+        open={confirmSeedOpen}
+        title="Add Missing Original Videos"
+        description="Add any of the 8 original RaviEditCo videos that are not already in Cloud Firestore. Existing videos will never be overwritten or deleted."
+        confirmLabel="Add Missing Originals"
+        onConfirm={() => void handleSeedMissingOriginals()}
+        onCancel={() => setConfirmSeedOpen(false)}
       />
 
       {/* Toast Notification */}

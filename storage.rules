@@ -1,0 +1,37 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny everything
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isVerifiedAdmin() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.firebase.sign_in_provider == 'google.com' &&
+        request.auth.token.email in [
+          'ravi.editco8@gmail.com',
+          'editpeakstudio@gmail.com'
+        ];
+    }
+
+    // Portfolio video files & custom thumbnails uploaded by approved Google admins
+    match /portfolio/videos/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedAdmin() &&
+        request.resource.size < 250 * 1024 * 1024 &&
+        request.resource.contentType.matches('video/.*');
+      allow delete: if isVerifiedAdmin();
+    }
+
+    match /portfolio/thumbnails/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedAdmin() &&
+        request.resource.size < 10 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+      allow delete: if isVerifiedAdmin();
+    }
+  }
+}

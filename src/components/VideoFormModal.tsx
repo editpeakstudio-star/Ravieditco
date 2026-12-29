@@ -1,13 +1,13 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { Eye, EyeOff, ExternalLink, X } from 'lucide-react';
+import { ExternalLink, Eye, EyeOff, Loader2, X } from 'lucide-react';
 import { PRESET_CATEGORIES, PortfolioVideo, VideoFormData } from '../types/video';
-import { getVideoPlatformLabel, isSafeHttpUrl, parseVideoSource } from '../lib/videoUtils';
+import { getVideoPlatformLabel, isSafeHttpsUrl, parseVideoSource } from '../lib/videoUtils';
 
 interface VideoFormModalProps {
   open: boolean;
   editingVideo: PortfolioVideo | null;
   onClose: () => void;
-  onSubmit: (data: VideoFormData) => void;
+  onSubmit: (data: VideoFormData) => Promise<void> | void;
 }
 
 const EMPTY_FORM: VideoFormData = {
@@ -22,6 +22,7 @@ const EMPTY_FORM: VideoFormData = {
 export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoFormModalProps) {
   const [form, setForm] = useState<VideoFormData>(EMPTY_FORM);
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -38,14 +39,15 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
       setForm(EMPTY_FORM);
     }
     setError('');
+    setSaving(false);
   }, [open, editingVideo]);
 
   if (!open) return null;
 
-  const parsedPreview = parseVideoSource(form.videoUrl);
+  const parsedPreview = isSafeHttpsUrl(form.videoUrl) ? parseVideoSource(form.videoUrl) : null;
   const platformLabel = form.videoUrl.trim() ? getVideoPlatformLabel(form.videoUrl) : '';
 
-  function handleSubmit(event: FormEvent) {
+  async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setError('');
 
@@ -53,23 +55,30 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
       setError('Video title is required.');
       return;
     }
-    if (!form.videoUrl.trim() || !isSafeHttpUrl(form.videoUrl)) {
-      setError('Enter a valid http:// or https:// video URL (Vimeo, YouTube, or direct MP4).');
+    if (!form.videoUrl.trim() || !isSafeHttpsUrl(form.videoUrl)) {
+      setError('Enter a valid https:// video URL (YouTube, Vimeo, or direct MP4/WebM/MOV link).');
       return;
     }
-    if (form.thumbnailUrl.trim() && !isSafeHttpUrl(form.thumbnailUrl)) {
-      setError('Thumbnail URL must start with http:// or https://.');
+    if (form.thumbnailUrl.trim() && !isSafeHttpsUrl(form.thumbnailUrl)) {
+      setError('Thumbnail URL must start with https://.');
       return;
     }
 
-    onSubmit({
-      title: form.title.trim(),
-      videoUrl: form.videoUrl.trim(),
-      thumbnailUrl: form.thumbnailUrl.trim(),
-      category: form.category.trim() || 'Edit',
-      description: form.description.trim(),
-      status: form.status,
-    });
+    setSaving(true);
+    try {
+      await onSubmit({
+        title: form.title.trim(),
+        videoUrl: form.videoUrl.trim(),
+        thumbnailUrl: form.thumbnailUrl.trim(),
+        category: form.category.trim() || 'Edit',
+        description: form.description.trim(),
+        status: form.status,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save video to Firestore.');
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -92,8 +101,8 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
             </h2>
             <p className="text-xs text-[#8B95A7] mt-0.5">
               {editingVideo
-                ? 'Update details and visibility for this portfolio item.'
-                : 'Add a Vimeo, YouTube, or direct video link to your portfolio.'}
+                ? 'Updates sync live to all visitors via Cloud Firestore.'
+                : 'Publish via an external HTTPS YouTube, Vimeo, or direct MP4/WebM/MOV URL.'}
             </p>
           </div>
           <button
@@ -116,30 +125,39 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
               <input
                 id="video-title"
                 type="text"
+                maxLength={120}
                 value={form.title}
                 onChange={(e) => setForm((prev) => ({ ...prev, title: e.target.value }))}
-                placeholder="e.g. Luxury Villa Tour"
+                placeholder="e.g., Luxury Villa Walkthrough"
                 className="w-full h-11 rounded-lg bg-[#06070A] border border-[#1E2636] px-3.5 text-sm text-white placeholder:text-[#5C6678] focus:border-[#2F7BFF] focus:outline-none transition-colors"
               />
             </div>
 
             <div className="sm:col-span-2">
-              <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
                 <label htmlFor="video-url" className="text-xs font-medium text-[#8B95A7]">
-                  Video URL *
+                  Video HTTPS URL *
                 </label>
                 {platformLabel && (
-                  <span className="text-xs text-[#2F7BFF] font-medium">{platformLabel}</span>
+                  <span className="text-[11px] font-medium text-[#2F7BFF] font-mono">
+                    {platformLabel}
+                  </span>
                 )}
               </div>
               <input
                 id="video-url"
                 type="url"
+                maxLength={2048}
                 value={form.videoUrl}
                 onChange={(e) => setForm((prev) => ({ ...prev, videoUrl: e.target.value }))}
                 placeholder="https://player.vimeo.com/video/... or https://youtube.com/watch?v=..."
-                className="w-full h-11 rounded-lg bg-[#06070A] border border-[#1E2636] px-3.5 text-sm text-white placeholder:text-[#5C6678] focus:border-[#2F7BFF] focus:outline-none transition-colors font-mono text-[13px]"
+                className="w-full h-11 rounded-lg bg-[#06070A] border border-[#1E2636] px-3.5 text-sm text-white placeholder:text-[#5C6678] focus:border-[#2F7BFF] focus:outline-none transition-colors"
               />
+              <p className="mt-1.5 text-[11px] text-[#5C6678] leading-relaxed">
+                Supports external <span className="text-[#8B95A7]">https://</span> YouTube, Vimeo,
+                and direct MP4, WebM, or MOV links. Visible videos appear on the public site
+                automatically with no redeployment required.
+              </p>
             </div>
 
             <div>
@@ -149,6 +167,7 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
               <input
                 id="video-category"
                 list="ravieditco-categories"
+                maxLength={60}
                 value={form.category}
                 onChange={(e) => setForm((prev) => ({ ...prev, category: e.target.value }))}
                 placeholder="Real Estate"
@@ -169,7 +188,7 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
                 <button
                   type="button"
                   onClick={() => setForm((prev) => ({ ...prev, status: 'visible' }))}
-                  className={`rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     form.status === 'visible'
                       ? 'bg-[#2F7BFF] text-white'
                       : 'text-[#8B95A7] hover:text-white'
@@ -181,7 +200,7 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
                 <button
                   type="button"
                   onClick={() => setForm((prev) => ({ ...prev, status: 'hidden' }))}
-                  className={`rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`rounded-md text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                     form.status === 'hidden'
                       ? 'bg-[#1E2636] text-white'
                       : 'text-[#8B95A7] hover:text-white'
@@ -195,28 +214,30 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
 
             <div className="sm:col-span-2">
               <label htmlFor="video-thumb" className="block text-xs font-medium text-[#8B95A7] mb-1.5">
-                Thumbnail URL (optional)
+                Thumbnail Image HTTPS URL <span className="text-[#5C6678]">(optional)</span>
               </label>
               <input
                 id="video-thumb"
                 type="url"
+                maxLength={2048}
                 value={form.thumbnailUrl}
                 onChange={(e) => setForm((prev) => ({ ...prev, thumbnailUrl: e.target.value }))}
-                placeholder="https://example.com/thumbnail.jpg"
-                className="w-full h-11 rounded-lg bg-[#06070A] border border-[#1E2636] px-3.5 text-sm text-white placeholder:text-[#5C6678] focus:border-[#2F7BFF] focus:outline-none transition-colors font-mono text-[13px]"
+                placeholder="https://example.com/poster.jpg"
+                className="w-full h-11 rounded-lg bg-[#06070A] border border-[#1E2636] px-3.5 text-sm text-white placeholder:text-[#5C6678] focus:border-[#2F7BFF] focus:outline-none transition-colors"
               />
             </div>
 
             <div className="sm:col-span-2">
               <label htmlFor="video-desc" className="block text-xs font-medium text-[#8B95A7] mb-1.5">
-                Short Description
+                Description <span className="text-[#5C6678]">(optional)</span>
               </label>
               <textarea
                 id="video-desc"
                 rows={3}
+                maxLength={600}
                 value={form.description}
                 onChange={(e) => setForm((prev) => ({ ...prev, description: e.target.value }))}
-                placeholder="Brief summary of the edit style, pacing, or deliverable."
+                placeholder="Short summary shown beneath the video title on the portfolio."
                 className="w-full rounded-lg bg-[#06070A] border border-[#1E2636] px-3.5 py-2.5 text-sm text-white placeholder:text-[#5C6678] focus:border-[#2F7BFF] focus:outline-none transition-colors resize-none"
               />
             </div>
@@ -224,21 +245,19 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
 
           {/* Live Embed Preview */}
           {parsedPreview && (
-            <div className="pt-2">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-medium text-[#8B95A7]">Preview</span>
-                {parsedPreview.kind === 'link' && (
-                  <a
-                    href={parsedPreview.hrefUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs text-[#2F7BFF] hover:underline"
-                  >
-                    Open link <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
+            <div className="rounded-lg bg-[#06070A] border border-[#1E2636] overflow-hidden">
+              <div className="px-3.5 py-2 border-b border-[#1E2636] flex items-center justify-between">
+                <span className="text-[11px] font-medium text-[#8B95A7]">Live Preview</span>
+                <a
+                  href={form.videoUrl.trim()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] text-[#2F7BFF] hover:underline"
+                >
+                  Open Link <ExternalLink className="w-3 h-3" />
+                </a>
               </div>
-              <div className="aspect-video w-full overflow-hidden rounded-lg border border-[#1E2636] bg-[#06070A]">
+              <div className="aspect-video bg-black">
                 {parsedPreview.kind === 'vimeo' || parsedPreview.kind === 'youtube' ? (
                   <iframe
                     src={parsedPreview.embedUrl}
@@ -255,10 +274,8 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center">
-                    <p className="text-xs text-[#8B95A7]">
-                      External link will display with your thumbnail on the public portfolio.
-                    </p>
+                  <div className="w-full h-full flex items-center justify-center text-xs text-[#8B95A7] px-4 text-center">
+                    External HTTPS video link saved. Visitors will see a thumbnail card linking out.
                   </div>
                 )}
               </div>
@@ -271,19 +288,20 @@ export function VideoFormModal({ open, editingVideo, onClose, onSubmit }: VideoF
             </p>
           )}
 
-          {/* Actions */}
-          <div className="pt-3 border-t border-[#1E2636] flex items-center justify-end gap-2.5">
+          <div className="pt-2 flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 border-t border-[#1E2636]">
             <button
               type="button"
               onClick={onClose}
-              className="h-11 px-5 rounded-lg border border-[#1E2636] hover:bg-[#121722] text-sm font-medium text-[#D6DCE8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="h-10 px-4 rounded-lg border border-[#1E2636] text-sm font-medium text-[#D6DCE8] hover:bg-[#121722] transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="h-11 px-5 rounded-lg bg-[#2F7BFF] hover:bg-[#4A8FFF] text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              disabled={saving}
+              className="h-10 px-5 rounded-lg bg-[#2F7BFF] hover:bg-[#4A8FFF] disabled:opacity-60 text-sm font-semibold text-white transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
             >
+              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               {editingVideo ? 'Save Changes' : 'Add Video'}
             </button>
           </div>

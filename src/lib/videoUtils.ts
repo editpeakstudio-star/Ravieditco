@@ -18,6 +18,20 @@ export function isSafeHttpUrl(raw: string): boolean {
   }
 }
 
+/**
+ * Strictly permit https:// URLs for newly published external videos and thumbnails.
+ */
+export function isSafeHttpsUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeSafeUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
